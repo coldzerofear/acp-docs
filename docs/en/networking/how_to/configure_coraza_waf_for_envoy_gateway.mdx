@@ -11,7 +11,10 @@ Start in detection mode so you can review rule matches before enabling blocking.
 
 - Install a version of [Envoy Gateway Operator](../operators/envoy_gateway_operator.mdx) that includes the Coraza module in its Envoy data-plane image.
 - Identify the `EnvoyGatewayCtl` instance that manages your Gateway. Have a test HTTPRoute and a backend that returns `200` for the URL used in the test.
-- Have permission to edit the `EnvoyGatewayCtl` and to manage `EnvoyExtensionPolicy` resources in the target namespace.
+- Have permission to edit the `EnvoyGatewayCtl`, inspect the instance configuration and Envoy Pods, and manage `EnvoyExtensionPolicy` resources in the target namespace.
+
+The Envoy data-plane image contains both the Coraza module and the OWASP Core Rule Set (CRS). You don't need to install a separate Composer image
+or download rules to the cluster. Installing the Operator makes the module available; a policy enables inspection for the selected traffic.
 
 ## Register the module on the Envoy Gateway instance
 
@@ -39,13 +42,30 @@ spec:
                     value: cgocheck=0
 ```
 
-Before attaching a WAF policy, check that the Envoy Gateway configuration contains the module registration and that the managed Envoy Pods use
-the Coraza-enabled image and the expected `GODEBUG` value.
+After saving the `EnvoyGatewayCtl`, allow the Operator to reconcile the instance. Set `INSTANCE_NAMESPACE` to the namespace of the
+`EnvoyGatewayCtl`, and set `GATEWAY_NAME` and `GATEWAY_NAMESPACE` to the name and namespace of the Gateway it manages. Check that the
+`envoy-gateway-config` ConfigMap lists `composer`, then find the Envoy data-plane Deployment:
 
-If a Gateway references its own `EnvoyProxy` through `spec.infrastructure.parametersRef`, that resource can replace the instance defaults.
-Set `spec.mergeType: StrategicMerge` on that `EnvoyProxy` to retain the module registration and environment variable while overriding individual
-settings. If the GatewayClass also references an `EnvoyProxy`, check the merge strategy on that resource as well. If you intentionally use
-replacement, include the module registration, environment variable, and Coraza-enabled image in the effective proxy configuration.
+```bash
+kubectl -n "$INSTANCE_NAMESPACE" get configmap envoy-gateway-config -o yaml
+kubectl get deployments -A -l "gateway.envoyproxy.io/owning-gateway-name=$GATEWAY_NAME,gateway.envoyproxy.io/owning-gateway-namespace=$GATEWAY_NAMESPACE"
+```
+
+Set `PROXY_NAMESPACE` and `PROXY_DEPLOYMENT` from the second command. Wait for the `envoy` container in the Deployment's Pod template to show
+`GODEBUG=cgocheck=0`, then wait for the rollout to finish:
+
+```bash
+kubectl -n "$PROXY_NAMESPACE" rollout status deployment/"$PROXY_DEPLOYMENT"
+```
+
+Before attaching a WAF policy, check that the ready Envoy Pods use the Coraza-enabled image and have `GODEBUG=cgocheck=0` in the `envoy`
+container.
+
+If a Gateway references its own `EnvoyProxy` through `spec.infrastructure.parametersRef`, the referenced configuration replaces the instance
+defaults unless you set `spec.mergeType: StrategicMerge` on that `EnvoyProxy`. Set the merge strategy before attaching the WAF policy so that the
+proxy retains the module registration and environment variable while overriding individual settings. If the GatewayClass also references an
+`EnvoyProxy`, check the merge strategy on that resource as well. If you use replacement, include the module registration, environment variable,
+and Coraza-enabled image in the effective proxy configuration.
 
 ## Enable detection for a route
 
@@ -83,7 +103,8 @@ To protect an entire Gateway, change the target to `kind: Gateway` and use the G
 policy can override the Gateway policy. Set `spec.mergeType: StrategicMerge` on the route policy when you want both policies to apply, then
 verify the resulting behavior on that route.
 
-Apply the policy and check that the target Gateway reports `Accepted=True` under the policy's `status.ancestors[].conditions`.
+Apply the policy and check that its `status.ancestors[].conditions` contains `Accepted=True` for the Gateway that serves the target.
+The condition's `observedGeneration` must match the policy's `metadata.generation` so that it reflects the configuration you just applied.
 
 ```bash
 kubectl apply -f coraza-waf.yaml
@@ -106,12 +127,21 @@ check the other replicas' logs for the request. After reviewing rule matches, ch
 Repeat the test. The ordinary request should still return `200`, and the marked request should return `403`.
 
 Remove the temporary header rule from the policy after testing. To stop blocking while investigating rule matches, switch back to `DetectionOnly`.
-To disable Coraza on the target, remove its `dynamicModule` entry from the policy and keep any other extensions.
+To disable Coraza on the target, remove its `dynamicModule` entry from the policy and keep any other extensions. If the policy contains only
+Coraza, you can delete the policy. Repeat the two requests to verify that the route behaves as expected. A Gateway-level policy can still
+inspect the route after you remove a route-level policy.
+
+## Migrate a WAF configuration
+
+If you're moving a workload from ALB or Ingress NGINX, configure WAF coverage through `EnvoyExtensionPolicy` on the new Gateway or HTTPRoute.
+Existing Ingress WAF settings don't attach a policy to the new route. Review custom rules and exclusions, and validate the new configuration in
+`DetectionOnly` before enabling blocking.
 
 ## Troubleshoot
 
 - If the route returns `500` and the policy reports that `composer` is missing from the EnvoyProxy allowlist, check the effective
-  `EnvoyProxy` configuration and the merge strategy of any Gateway or GatewayClass references.
+  `EnvoyProxy` configuration and the merge strategy of any Gateway or GatewayClass references. After correcting the proxy configuration,
+  wait for the data-plane rollout and verify traffic again.
 - If the Envoy container reports an error loading the module, verify the running image and module path, and check that the Envoy Gateway
   instance is using the updated configuration.
 - If a Gateway-wide rule does not apply to one route, check whether that route has an extension policy and whether its merge settings
