@@ -13,8 +13,9 @@ Start in detection mode so you can review rule matches before enabling blocking.
 - Identify the `EnvoyGatewayCtl` instance that manages your Gateway. Have a test HTTPRoute and a backend that returns `200` for the URL used in the test.
 - Have permission to edit the `EnvoyGatewayCtl`, inspect the instance configuration and Envoy Pods, and manage `EnvoyExtensionPolicy` resources in the target namespace.
 
-The Envoy data-plane image contains both the Coraza module and the OWASP Core Rule Set (CRS). You don't need to install a separate Composer image
-or download rules to the cluster. Installing the Operator makes the module available; a policy enables inspection for the selected traffic.
+The Envoy data-plane image for the applicable Envoy Gateway Operator version contains both the Coraza module and the OWASP Core Rule Set (CRS).
+You don't need to install a separate Composer image or download rules to the cluster. After you install an Operator version that includes this
+image, registering the module makes it available to the managed data plane; a policy enables inspection for the selected traffic.
 
 ## Register the module on the Envoy Gateway instance
 
